@@ -140,11 +140,12 @@ export default class Fill extends Effect {
     // not filled artwork - a line drawing, or a path that encloses nothing
     if (regions.length === 0) return vertices
 
-    const strokes = []
+    const groups = []
+    let strokeCount = 0
     let points = 0
 
     for (const region of regions) {
-      if (strokes.length > MAX_STROKES || points > MAX_POINTS) break
+      if (strokeCount > MAX_STROKES || points > MAX_POINTS) break
 
       const settings = this.settingsFor(effect, region)
       const pattern = getPattern(settings.fillType)
@@ -160,14 +161,17 @@ export default class Fill extends Effect {
         const kept = finishStrokes(filled, { spacing: settings.spacing })
         const bordered = this.applyBorder(kept, settings, pattern, piece)
 
+        if (bordered.length === 0) continue
+
         for (const stroke of bordered) points += stroke.points.length
-        strokes.push(...bordered)
+        strokeCount += bordered.length
+        groups.push({ region: piece, strokes: bordered })
       }
     }
 
-    if (strokes.length === 0) return vertices
+    if (groups.length === 0) return vertices
 
-    const connected = connectStrokes(strokes, regions, { spacing })
+    const connected = connectStrokes(groups, { spacing })
 
     return effect.fillKeepOriginal ? [...vertices, ...connected] : connected
   }
@@ -195,18 +199,33 @@ export default class Fill extends Effect {
   // The groove drawn second is the one that survives where two cross, so
   // whether the border comes before or after the fill changes how the edge
   // reads: last gives a crisp outline, first leaves it nibbled.
+  //
+  // Left to itself, that choice is made per ring rather than for the shape as a
+  // whole. A hole sits in the middle of the fill, so going back for it once the
+  // fill is down means dragging the ball across finished work; drawn first, the
+  // ball reaches it over sand that has yet to be filled and leaves no mark. The
+  // outer ring has no such problem - it can always be reached along the edge -
+  // so it is kept for last, where it reads as a crisp outline.
   applyBorder(strokes, settings, pattern, region) {
     if (pattern.tracesBoundary) return strokes
 
-    const order = settings.border === "auto" ? "after" : settings.border
+    const order = settings.border
 
     if (order === "none") return strokes
 
-    const border = borderStrokes(region)
+    const outer = ringStroke(region.outer)
+    const holes = region.holes.map(ringStroke)
 
-    return order === "before"
-      ? [...border, ...strokes]
-      : [...strokes, ...border]
+    if (order === "before") return [outer, ...holes, ...strokes]
+    if (order === "after") return [...strokes, outer, ...holes]
+
+    // left to itself, each hole is drawn wherever the ball already passes
+    // nearest to it, and the outer edge is saved for last
+    return [
+      ...holes.map((hole) => ({ ...hole, role: "floating" })),
+      ...strokes,
+      outer,
+    ]
   }
 
   cacheKey(effect, vertices) {
@@ -234,10 +253,11 @@ export default class Fill extends Effect {
   }
 }
 
-// the region's own rings, drawn as closed strokes
-const borderStrokes = (region) =>
-  [region.outer, ...region.holes].map((ring) => ({
-    points: [...ring, ring[0]],
-    lane: -1,
-    closed: true,
-  }))
+// one of the region's rings, drawn as a closed stroke
+const ringStroke = (ring) => ({
+  points: [...ring, ring[0]],
+  lane: -1,
+  closed: true,
+  reorderable: true,
+  border: true,
+})

@@ -3,15 +3,29 @@ import { offsetRegion } from "@/common/clipper"
 import { findBounds, subsample } from "@/common/geometry"
 import { clipLinesToRegion } from "./clip"
 
-// A stroke is a run of points the ball draws in one go, tagged with the row
-// ("lane") of the pattern it belongs to. Patterns declare their own lanes
-// rather than letting the connector guess them from geometry: rows of fish
-// scales overlap and a woven pattern has no single direction, so a guess is
-// wrong exactly where it matters.
-export const makeStroke = (points, lane = -1, closed = false) => ({
+// A stroke is a run of points the ball draws in one go.
+//
+//   lane        the row of the pattern it belongs to, or -1 for none. Patterns
+//               declare their own rows rather than letting the connector guess
+//               them: rows of fish scales overlap and a woven pattern has no
+//               single direction, so a guess is wrong where it matters most.
+//   reorderable whether the connector may move it or start it elsewhere. Rows
+//               of a serpentined pattern may not - their order and direction
+//               are the point - but a ring can be started anywhere for free.
+//   border      an outline rather than fill, and therefore ground a later join
+//               may travel back along.
+export const makeStroke = (
+  points,
+  lane = -1,
+  closed = false,
+  options = {},
+) => ({
   points,
   lane,
   closed,
+  reorderable: options.reorderable ?? lane < 0,
+  border: options.border ?? false,
+  ...options,
 })
 
 // lanes are numbered per family so two hatch directions never interleave
@@ -200,11 +214,15 @@ export const offsetRings = (
   let depth = 0
 
   while (current.length > 0 && depth < maxDepth && rings.length < maxRings) {
+    // contour rings carry their depth for reference, but unlike the rows of a
+    // serpentined pattern they can be walked in any order and started anywhere
     for (const piece of current) {
-      rings.push(makeStroke([...piece.outer], depth, true))
+      rings.push(
+        makeStroke([...piece.outer], depth, true, { reorderable: true }),
+      )
 
       for (const hole of piece.holes) {
-        rings.push(makeStroke([...hole], depth, true))
+        rings.push(makeStroke([...hole], depth, true, { reorderable: true }))
       }
     }
 
