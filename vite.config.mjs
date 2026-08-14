@@ -24,10 +24,13 @@ export default defineConfig(() => ({
     target: 'esnext',
   },
   // We use this configuration to treat .js file as .jsx. In the future we should rename them all
-  // to .jsx instead and remove this config
+  // to .jsx instead and remove this config.
+  // The separator has to match either way round: on Windows these paths arrive
+  // with backslashes, and a pattern that only accepts "/" leaves every file on
+  // the default "js" loader, which fails on the first JSX it meets.
   esbuild: {
     loader: "jsx",
-    include: /src\/.*\.jsx?$/,
+    include: /src[\\/].*\.jsx?$/,
     exclude: [],
   },
   optimizeDeps: {
@@ -37,7 +40,7 @@ export default defineConfig(() => ({
         {
           name: "load-js-files-as-jsx",
           setup(build) {
-            build.onLoad({ filter: /src\/.*\.js$/ }, async (args) => ({
+            build.onLoad({ filter: /src[\\/].*\.js$/ }, async (args) => ({
               loader: "jsx",
               contents: await fs.readFile(args.path, "utf8"),
             }));
