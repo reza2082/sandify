@@ -1,5 +1,4 @@
 import Victor from "victor"
-import Offset from "polygon-offset"
 import { Clipper, Clipper64, ClipType, FillRule, Path64 } from "clipper2-js"
 import { findBounds, pointInPolygon, polygonArea } from "@/common/geometry"
 
@@ -16,8 +15,8 @@ export const CLIPPER_SCALE = 1000
 //   - Clipper64.executePolyTree() returns false and produces an empty tree, so
 //     hole nesting is derived here from winding and containment instead.
 //   - Clipper.InflatePaths()/ClipperOffset produce badly distorted results (a
-//     square inset by 10 came back as a non-square), so offsetting goes through
-//     the polygon-offset package.
+//     square inset by 10 came back as a non-square), so offsetting is built
+//     here out of Union, which is sound.
 //   - open-path intersection drops most lines that cross a complex polygon, so
 //     line clipping is done geometrically in effects/fill/clip.js.
 //
@@ -27,9 +26,6 @@ export const fillRules = {
   evenodd: FillRule.EvenOdd,
   nonzero: FillRule.NonZero,
 }
-
-// number of segments used to round a convex corner when offsetting
-const OFFSET_ARC_SEGMENTS = 5
 
 // converts an array of vertices to a Path64
 export const verticesToPath64 = (vertices) => {
@@ -160,59 +156,111 @@ export const ringsToRegions = (rings, fillRule = FillRule.EvenOdd) =>
 // Offsets a region by `delta` (negative shrinks). Returns the resulting
 // regions, which may be more than one when shrinking pinches a shape in two,
 // or none when the region disappears entirely.
+//
+// Every edge is moved sideways by `delta` and the corners are reconnected: a
+// corner that opens up gets an arc, and a corner that folds over is left to
+// cross itself. That leaves a self-intersecting outline, which a union under
+// the positive rule cleans up by keeping only the parts still wound the right
+// way - the standard construction, and the reason the crossings do not matter.
 export const offsetRegion = (region, delta) => {
   if (delta === 0) return [region]
 
-  const closeRing = (ring) => {
-    const points = ring.map((vertex) => [vertex.x, vertex.y])
-    const first = points[0]
-    const last = points[points.length - 1]
+  // an outer ring is wound one way and a hole the other, which is what makes a
+  // single formula shrink the shape and grow its holes at the same time
+  const rings = [orient(region.outer, true)]
 
-    if (first[0] !== last[0] || first[1] !== last[1]) {
-      points.push([first[0], first[1]])
-    }
-
-    return points
+  for (const hole of region.holes) {
+    rings.push(orient(hole, false))
   }
 
-  const input = regionRings(region).map(closeRing)
-  const offset = new Offset(undefined, OFFSET_ARC_SEGMENTS)
-  let result
-
-  try {
-    const data = offset.data(input.length === 1 ? input[0] : input)
-
-    result = delta < 0 ? data.padding(-delta) : data.margin(delta)
-  } catch {
-    return []
-  }
-
-  if (!result || result.length === 0) return []
-
-  const rings = result
-    .map((ring) => ring.map(([x, y]) => new Victor(x, y)))
-    .map((ring) => {
-      const first = ring[0]
-      const last = ring[ring.length - 1]
-
-      // drop the repeated closing vertex; rings are stored open
-      if (
-        ring.length > 1 &&
-        Math.abs(first.x - last.x) < 1e-9 &&
-        Math.abs(first.y - last.y) < 1e-9
-      ) {
-        return ring.slice(0, -1)
-      }
-
-      return ring
-    })
+  const offset = rings
+    .map((ring) => rawOffsetRing(ring, delta))
     .filter((ring) => ring.length >= 3)
 
-  // polygon-offset does not guarantee consistent winding, so nesting is
-  // resolved with even-odd, which depends on containment rather than direction.
-  // Normalizing every ring to a positive winding first would merge a grown hole
-  // into its own outer ring and lose it.
-  return ringsToRegions(rings, FillRule.EvenOdd)
+  if (offset.length === 0) return []
+
+  const clipper = new Clipper64()
+  const closed = []
+  const open = []
+
+  clipper.addSubjectPaths(offset.map((ring) => verticesToPath64(ring)))
+  clipper.execute(ClipType.Union, FillRule.Positive, closed, open)
+
+  return pathsToRegions(closed)
+}
+
+// returns the ring wound counter-clockwise (positive area) or clockwise
+const orient = (ring, positive) => {
+  const area = polygonArea(ring)
+
+  return area > 0 === positive ? ring : [...ring].reverse()
+}
+
+// number of segments used to round a corner that opens up when offset
+const ARC_SEGMENTS = 6
+
+const rawOffsetRing = (ring, delta) => {
+  const count = ring.length
+  const result = []
+  const normals = []
+
+  for (let i = 0; i < count; i++) {
+    const from = ring[i]
+    const to = ring[(i + 1) % count]
+    const dx = to.x - from.x
+    const dy = to.y - from.y
+    const length = Math.hypot(dx, dy)
+
+    normals.push(length > 0 ? { x: dy / length, y: -dx / length } : null)
+  }
+
+  for (let i = 0; i < count; i++) {
+    const normal = normals[i]
+
+    if (!normal) continue
+
+    const from = ring[i]
+    const to = ring[(i + 1) % count]
+
+    result.push(
+      new Victor(from.x + normal.x * delta, from.y + normal.y * delta),
+      new Victor(to.x + normal.x * delta, to.y + normal.y * delta),
+    )
+
+    // does the next edge turn away from this one, leaving a gap to bridge?
+    let next = normals[(i + 1) % count]
+    let step = 1
+
+    while (!next && step < count) {
+      next = normals[(i + 1 + step) % count]
+      step++
+    }
+
+    if (!next) continue
+
+    const cross = normal.x * next.y - normal.y * next.x
+
+    if (cross * delta <= 0) continue
+
+    const startAngle = Math.atan2(normal.y, normal.x)
+    let sweep = Math.atan2(next.y, next.x) - startAngle
+
+    while (sweep > Math.PI) sweep -= Math.PI * 2
+    while (sweep < -Math.PI) sweep += Math.PI * 2
+
+    for (let step = 1; step < ARC_SEGMENTS; step++) {
+      const angle = startAngle + (sweep * step) / ARC_SEGMENTS
+
+      result.push(
+        new Victor(
+          to.x + Math.cos(angle) * delta,
+          to.y + Math.sin(angle) * delta,
+        ),
+      )
+    }
+  }
+
+  return result
 }
 
 // true if the point lies inside the region (inside the outer ring and outside

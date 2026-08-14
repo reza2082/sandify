@@ -144,6 +144,12 @@ const options = {
     title: "Keep original lines",
     type: "checkbox",
   },
+  // declared last: the editor renders options in the order they appear here,
+  // and the shape list is the tallest thing in the panel
+  fillRegions: {
+    title: "Shapes",
+    type: "regionList",
+  },
 }
 
 // true when the pattern in use exposes this setting

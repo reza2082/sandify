@@ -6,6 +6,7 @@ import ToggleButtonOption from "@/components/ToggleButtonOption"
 import QuadrantButtonsOption from "@/components/QuadrantButtonsOption"
 import SliderOption from "@/components/SliderOption"
 import LayerSelectOption from "@/components/LayerSelectOption"
+import RegionListOption from "@/components/RegionListOption"
 
 const ModelOption = ({
   model,
@@ -28,6 +29,13 @@ const ModelOption = ({
     case "dropdown":
       return (
         <DropdownOption
+          key={optionKey}
+          {...props}
+        />
+      )
+    case "regionList":
+      return (
+        <RegionListOption
           key={optionKey}
           {...props}
         />
