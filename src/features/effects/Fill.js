@@ -24,6 +24,12 @@ const SPACING_FLOOR_RATIO = 1 / 2000
 const MAX_STROKES = 20000
 const MAX_POINTS = 250000
 
+// Curved patterns sample along themselves at a fraction of the spacing, so the
+// points a shape needs go up with the square of how fine the fill is: roughly
+// its area divided by the spacing squared. This is that constant, measured
+// against the heaviest of the patterns rather than guessed.
+const POINTS_PER_CELL = 3
+
 const options = {
   fillType: {
     title: "Fill",
@@ -224,6 +230,7 @@ export default class Fill extends Effect {
       diagonal * SPACING_FLOOR_RATIO,
     )
     const regions = deriveRegions(vertices, { fillRule: effect.fillRule })
+    const totalArea = regions.reduce((total, region) => total + region.area, 0)
 
     publishRegions(effect.id, regions, bounds)
 
@@ -237,7 +244,7 @@ export default class Fill extends Effect {
     for (const region of regions) {
       if (strokeCount > MAX_STROKES || points > MAX_POINTS) break
 
-      const settings = this.settingsFor(effect, region)
+      const settings = this.settingsFor(effect, region, totalArea)
       const pattern = getPattern(settings.fillType)
 
       // a margin can pinch a region into several pieces; each is filled
@@ -275,7 +282,7 @@ export default class Fill extends Effect {
 
   // resolves the settings for one region: its own overrides layered over the
   // effect-wide defaults
-  settingsFor(effect, region) {
+  settingsFor(effect, region, totalArea) {
     const override = effect.fillRegions?.[region.id] || {}
     const margin = override.margin ?? effect.fillMargin ?? 0
     const inset = margin > 0 ? offsetRegion(region, -margin) : [region]
@@ -287,10 +294,32 @@ export default class Fill extends Effect {
       spacing: Math.max(
         override.spacing ?? effect.fillSpacing ?? 4,
         MIN_SPACING,
+        this.spacingFloor(region, totalArea),
       ),
       angle: override.angle ?? effect.fillAngle ?? 0,
       border: override.border ?? effect.fillBorder ?? "auto",
     }
+  }
+
+  // The finest a shape may be filled before the path stops being something a
+  // table could draw. Each shape gets a share of the point budget in proportion
+  // to its size, and the spacing is raised until the fill fits that share.
+  //
+  // The cost is measured against the shape's bounding box rather than its area,
+  // because a pattern is generated across the box and only then clipped: rings
+  // around a focus cover the whole box even when the shape they land in is a
+  // sliver. Judging by area let a tiger at a quarter of a millimetre ask for a
+  // million points and two and a half minutes.
+  spacingFloor(region, totalArea) {
+    if (!(totalArea > 0) || !(region.area > 0)) return 0
+
+    const [min, max] = region.bounds
+    const boxArea = (max.x - min.x) * (max.y - min.y)
+    const share = MAX_POINTS * (region.area / totalArea)
+
+    if (!(boxArea > 0) || !(share > 0)) return 0
+
+    return Math.sqrt(boxArea / (POINTS_PER_CELL * share))
   }
 
   // The groove drawn second is the one that survives where two cross, so
