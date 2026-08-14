@@ -1,4 +1,5 @@
 import Victor from "victor"
+import noise from "@/common/noise"
 import { offsetRegion } from "@/common/clipper"
 import { findBounds, subsample } from "@/common/geometry"
 import { clipLinesToRegion } from "./clip"
@@ -27,6 +28,9 @@ export const makeStroke = (
   border: options.border ?? false,
   ...options,
 })
+
+// the same stroke with a new run of points, keeping every flag it carries
+export const withPoints = (stroke, points) => ({ ...stroke, points })
 
 // lanes are numbered per family so two hatch directions never interleave
 export const LANE_FAMILY = 1 << 20
@@ -186,7 +190,7 @@ export const simplifyRing = (points, epsilon) => {
   return points.filter((_, index) => keep[index])
 }
 
-const simplifyRegion = (region, epsilon) => ({
+export const simplifyRegion = (region, epsilon) => ({
   ...region,
   outer: simplifyRing(region.outer, epsilon),
   holes: region.holes
@@ -240,12 +244,98 @@ export const offsetRings = (
 export const resampleStroke = (stroke, maxLength) =>
   makeStroke(subsample(stroke.points, maxLength), stroke.lane, stroke.closed)
 
-// Final pass over every generated stroke: drop the crumbs left by clipping,
-// which are too short to read as a line in sand and cost a travel move each.
-export const finishStrokes = (strokes, { spacing, minLength }) => {
-  const floor = minLength ?? Math.max(spacing * 0.45, 0.1)
+// Nudges a stroke sideways along a smooth field, so a ruled line reads as one
+// drawn by hand. The push is capped well inside the spacing, since two
+// neighbouring lines that wander into each other stop being a fill.
+export const wobbleStroke = (stroke, amount, spacing, seed) => {
+  if (amount <= 0) return stroke
 
-  return strokes.filter(
+  const points = subsample(stroke.points, Math.max(spacing * 0.35, 0.1))
+
+  if (points.length < 2) return stroke
+
+  const amplitude = spacing * 0.35 * amount
+  const wavelength = Math.max(spacing * 4, 1)
+
+  noise.seed(seed)
+
+  const pushed = points.map((point, index) => {
+    const previous = points[Math.max(0, index - 1)]
+    const next = points[Math.min(points.length - 1, index + 1)]
+    const dx = next.x - previous.x
+    const dy = next.y - previous.y
+    const length = Math.hypot(dx, dy) || 1
+    const push = noise.simplex2(point.x / wavelength, point.y / wavelength)
+
+    return new Victor(
+      point.x + (-dy / length) * push * amplitude,
+      point.y + (dx / length) * push * amplitude,
+    )
+  })
+
+  return withPoints(stroke, pushed)
+}
+
+// Chaikin corner cutting: replaces every corner with the two points a quarter
+// of the way along each of its edges, which rounds the line without pulling it
+// far from where it was.
+export const smoothStroke = (stroke, iterations) => {
+  let points = stroke.points
+
+  for (let pass = 0; pass < iterations; pass++) {
+    if (points.length < 3) break
+
+    const smoothed = [points[0]]
+
+    for (let i = 0; i < points.length - 1; i++) {
+      const from = points[i]
+      const to = points[i + 1]
+
+      smoothed.push(
+        new Victor(from.x * 0.75 + to.x * 0.25, from.y * 0.75 + to.y * 0.25),
+        new Victor(from.x * 0.25 + to.x * 0.75, from.y * 0.25 + to.y * 0.75),
+      )
+    }
+
+    smoothed.push(points[points.length - 1])
+    points = smoothed
+  }
+
+  return withPoints(stroke, points)
+}
+
+// Final pass over every generated stroke: rough it up or smooth it off if
+// asked, put anything the wobble pushed outside back inside the shape, and drop
+// the crumbs left by clipping, which are too short to read as a line in sand
+// and cost a travel move each.
+export const finishStrokes = (
+  strokes,
+  { spacing, minLength, wobble = 0, smooth = 0, seed = 1, region } = {},
+) => {
+  const floor = minLength ?? Math.max(spacing * 0.45, 0.1)
+  let finished = strokes
+
+  if (wobble > 0) {
+    finished = finished.map((stroke, index) =>
+      wobbleStroke(stroke, wobble, spacing, seed + index),
+    )
+
+    if (region) {
+      finished = finished.flatMap((stroke) =>
+        clipLinesToRegion([stroke.points], region).map((fragment) =>
+          withPoints(stroke, fragment),
+        ),
+      )
+    }
+  }
+
+  if (smooth > 0) {
+    const iterations = smooth > 0.66 ? 3 : smooth > 0.33 ? 2 : 1
+
+    finished = finished.map((stroke) => smoothStroke(stroke, iterations))
+  }
+
+  return finished.filter(
     (stroke) => stroke.points.length >= 2 && strokeLength(stroke) >= floor,
   )
 }

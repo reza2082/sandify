@@ -9,6 +9,9 @@ import {
   regionBounds,
   serpentine,
 } from "./strokes"
+import { simplifyRegion } from "./strokes"
+import { offsetRegion } from "@/common/clipper"
+import { flow, radial, ripple, scallop, wave } from "./organic"
 
 // Every pattern receives the same context and returns lane-tagged strokes.
 //
@@ -86,7 +89,7 @@ const spiralFromRings = (rings, samples) => {
 
   points.push(...aligned[aligned.length - 1])
 
-  return [makeStroke(points, -1, false)]
+  return [makeStroke(points, -1, false, { reorderable: true })]
 }
 
 // resamples a closed ring to exactly `count` evenly spaced points
@@ -140,16 +143,59 @@ const rotateToNearest = (ring, anchor) => {
   return [...ring.slice(best), ...ring.slice(0, best)]
 }
 
+// A spiral is only possible along an unbroken lineage of contours. Where an
+// inward step pinches the shape in two, the ball cannot get from one piece to
+// the other without leaving the shape, so the chain ends there and each piece
+// starts a spiral of its own. Rings around holes are drawn as rings; a shape
+// with a hole in it has no single spiral.
+const spiralChains = (region, spacing) => {
+  const epsilon = spacing * 0.12
+  const chains = []
+  const rings = []
+  const walk = (piece, chain, depth) => {
+    chain.push(piece.outer)
+
+    for (const hole of piece.holes) {
+      rings.push(makeStroke([...hole], -1, true, { reorderable: true }))
+    }
+
+    const children = offsetRegion(piece, -spacing)
+      .map((child) => simplifyRegion(child, epsilon))
+      .filter((child) => child.outer.length >= 3)
+
+    if (children.length === 1 && depth < 400) {
+      walk(children[0], chain, depth + 1)
+      return
+    }
+
+    chains.push(chain)
+
+    for (const child of children) {
+      if (depth < 400) walk(child, [], depth + 1)
+    }
+  }
+
+  walk(simplifyRegion(region, epsilon), [], 0)
+
+  return { chains, rings }
+}
+
 const spiral = ({ region, spacing }) => {
-  const rings = offsetRings(region, spacing)
-    .filter((stroke) => stroke.closed)
-    .map((stroke) => stroke.points)
+  const { chains, rings } = spiralChains(region, spacing)
+  const strokes = [...rings]
 
-  if (rings.length === 0) return []
+  for (const chain of chains) {
+    if (chain.length === 0) continue
 
-  const samples = Math.max(32, Math.min(400, Math.round(rings[0].length * 1.2)))
+    const samples = Math.max(
+      32,
+      Math.min(400, Math.round(chain[0].length * 1.2)),
+    )
 
-  return spiralFromRings(rings, samples)
+    strokes.push(...spiralFromRings(chain, samples))
+  }
+
+  return strokes
 }
 
 export const patterns = {
@@ -184,6 +230,43 @@ export const patterns = {
     tracesBoundary: true,
     usesAngle: false,
   },
+  wave: {
+    label: "Wavy lines",
+    generate: wave,
+    tracesBoundary: false,
+    usesAngle: true,
+    usesSeed: true,
+    settings: ["fillWaveLength", "fillWaveDepth"],
+  },
+  flow: {
+    label: "Flow field",
+    generate: flow,
+    tracesBoundary: false,
+    usesAngle: true,
+    usesSeed: true,
+    settings: ["fillFlowScale", "fillFlowTurns"],
+  },
+  radial: {
+    label: "Radiating lines",
+    generate: radial,
+    tracesBoundary: false,
+    usesAngle: false,
+    settings: ["fillFocusX", "fillFocusY"],
+  },
+  ripple: {
+    label: "Ripples",
+    generate: ripple,
+    tracesBoundary: false,
+    usesAngle: false,
+    settings: ["fillFocusX", "fillFocusY"],
+  },
+  scallop: {
+    label: "Fish scales",
+    generate: scallop,
+    tracesBoundary: false,
+    usesAngle: true,
+    settings: ["fillScallopRadius"],
+  },
   none: {
     label: "None",
     generate: () => [],
@@ -193,6 +276,11 @@ export const patterns = {
 }
 
 export const patternNames = Object.keys(patterns)
+
+// dropdown choices as { value: label }, so the panel reads in words
+export const patternChoices = Object.fromEntries(
+  patternNames.map((name) => [name, patterns[name].label]),
+)
 
 export const getPattern = (name) => patterns[name] || patterns.hatch
 

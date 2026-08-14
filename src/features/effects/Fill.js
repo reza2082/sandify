@@ -4,7 +4,7 @@ import Effect from "./Effect"
 import { offsetRegion } from "@/common/clipper"
 import { cloneVertices, findBounds } from "@/common/geometry"
 import { deriveRegions } from "./fill/regions"
-import { getPattern, patternNames } from "./fill/patterns"
+import { getPattern, patternChoices } from "./fill/patterns"
 import { connectStrokes } from "./fill/connect"
 import { finishStrokes } from "./fill/strokes"
 import { publishRegions } from "./fill/regionRegistry"
@@ -28,7 +28,7 @@ const options = {
   fillType: {
     title: "Fill",
     type: "dropdown",
-    choices: patternNames,
+    choices: patternChoices,
   },
   fillSpacing: {
     title: "Spacing",
@@ -48,6 +48,76 @@ const options = {
     max: 180,
     step: 5,
     isVisible: (model, state) => state.fillType === "cross",
+  },
+  fillWaveLength: {
+    title: "\u00A0\u00A0\u00A0\u00A0Wave length",
+    min: 0,
+    step: 1,
+    isVisible: (model, state) => usesSetting(state, "fillWaveLength"),
+  },
+  fillWaveDepth: {
+    title: "\u00A0\u00A0\u00A0\u00A0Wave depth",
+    type: "slider",
+    min: 0,
+    max: 3,
+    step: 0.1,
+    isVisible: (model, state) => usesSetting(state, "fillWaveDepth"),
+  },
+  fillFlowScale: {
+    title: "\u00A0\u00A0\u00A0\u00A0Field size",
+    type: "slider",
+    min: 0.2,
+    max: 4,
+    step: 0.1,
+    isVisible: (model, state) => usesSetting(state, "fillFlowScale"),
+  },
+  fillFlowTurns: {
+    title: "\u00A0\u00A0\u00A0\u00A0How much it bends",
+    type: "slider",
+    min: 0,
+    max: 3,
+    step: 0.1,
+    isVisible: (model, state) => usesSetting(state, "fillFlowTurns"),
+  },
+  fillFocusX: {
+    title: "\u00A0\u00A0\u00A0\u00A0Focus across",
+    type: "slider",
+    min: 0,
+    max: 100,
+    isVisible: (model, state) => usesSetting(state, "fillFocusX"),
+  },
+  fillFocusY: {
+    title: "\u00A0\u00A0\u00A0\u00A0Focus up",
+    type: "slider",
+    min: 0,
+    max: 100,
+    isVisible: (model, state) => usesSetting(state, "fillFocusY"),
+  },
+  fillScallopRadius: {
+    title: "\u00A0\u00A0\u00A0\u00A0Scale size",
+    min: 0,
+    step: 0.5,
+    isVisible: (model, state) => usesSetting(state, "fillScallopRadius"),
+  },
+  fillWobble: {
+    title: "Wobble",
+    type: "slider",
+    min: 0,
+    max: 1,
+    step: 0.05,
+  },
+  fillSmooth: {
+    title: "Smoothing",
+    type: "slider",
+    min: 0,
+    max: 1,
+    step: 0.05,
+  },
+  fillSeed: {
+    title: "Random seed",
+    min: 1,
+    isVisible: (model, state) =>
+      getPattern(state.fillType).usesSeed || state.fillWobble > 0,
   },
   fillMargin: {
     title: "Margin",
@@ -76,6 +146,10 @@ const options = {
   },
 }
 
+// true when the pattern in use exposes this setting
+const usesSetting = (state, key) =>
+  (getPattern(state.fillType).settings || []).includes(key)
+
 export default class Fill extends Effect {
   constructor() {
     super("fill")
@@ -92,6 +166,16 @@ export default class Fill extends Effect {
       fillSpacing: 4,
       fillAngle: 0,
       fillCrossAngle: 90,
+      fillWaveLength: 0,
+      fillWaveDepth: 1,
+      fillFlowScale: 1,
+      fillFlowTurns: 1,
+      fillFocusX: 50,
+      fillFocusY: 50,
+      fillScallopRadius: 0,
+      fillWobble: 0,
+      fillSmooth: 0,
+      fillSeed: 1,
       fillMargin: 0,
       fillRule: "evenodd",
       fillBorder: "auto",
@@ -157,8 +241,15 @@ export default class Fill extends Effect {
           spacing: settings.spacing,
           angle: settings.angle,
           settings: effect,
+          seed: effect.fillSeed ?? 1,
         })
-        const kept = finishStrokes(filled, { spacing: settings.spacing })
+        const kept = finishStrokes(filled, {
+          spacing: settings.spacing,
+          wobble: effect.fillWobble ?? 0,
+          smooth: effect.fillSmooth ?? 0,
+          seed: effect.fillSeed ?? 1,
+          region: piece,
+        })
         const bordered = this.applyBorder(kept, settings, pattern, piece)
 
         if (bordered.length === 0) continue
