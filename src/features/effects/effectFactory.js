@@ -1,5 +1,6 @@
 /* global localStorage */
 
+import Fill from "./Fill"
 import FineTuning from "./FineTuning"
 import Fisheye from "./Fisheye"
 import Loop from "./Loop"
@@ -14,6 +15,7 @@ import Voronoi from "./Voronoi"
 
 export const effectFactory = {
   loop: Loop,
+  fill: Fill,
   transformer: Transformer,
   fisheye: Fisheye,
   fineTuning: FineTuning,

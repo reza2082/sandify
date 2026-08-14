@@ -18,8 +18,10 @@ export const CLIPPER_SCALE = 1000
 //   - Clipper.InflatePaths()/ClipperOffset produce badly distorted results (a
 //     square inset by 10 came back as a non-square), so offsetting goes through
 //     the polygon-offset package.
+//   - open-path intersection drops most lines that cross a complex polygon, so
+//     line clipping is done geometrically in effects/fill/clip.js.
 //
-// Union and open-path clipping are correct and are used as-is.
+// Union is correct and is used as-is.
 
 export const fillRules = {
   evenodd: FillRule.EvenOdd,
@@ -211,58 +213,6 @@ export const offsetRegion = (region, delta) => {
   // Normalizing every ring to a positive winding first would merge a grown hole
   // into its own outer ring and lose it.
   return ringsToRegions(rings, FillRule.EvenOdd)
-}
-
-// Clips open polylines to the inside of a region.
-//
-// All lines are clipped in a single Clipper pass, which is dramatically faster
-// than one pass per line on artwork with many regions. Clipper does not report
-// which subject a solution fragment came from, so the caller supplies `laneFor`
-// to recover each fragment's row from its geometry. Without it, lines are
-// clipped one at a time so their `lane` tags survive.
-export const clipLinesToRegion = (lines, region, { laneFor } = {}) => {
-  const usable = lines.filter((line) => line.length >= 2)
-
-  if (usable.length === 0) return []
-
-  const clipPaths = regionRings(region).map((ring) => verticesToPath64(ring))
-  const fragments = []
-
-  const runClip = (subjects) => {
-    const clipper = new Clipper64()
-    const closed = []
-    const open = []
-
-    clipper.addOpenSubjectPaths(subjects.map((line) => verticesToPath64(line)))
-    clipper.addClipPaths(clipPaths)
-    clipper.execute(ClipType.Intersection, FillRule.EvenOdd, closed, open)
-
-    return open
-  }
-
-  if (laneFor) {
-    for (const path of runClip(usable)) {
-      const fragment = path64ToVertices(path)
-
-      if (fragment.length < 2) continue
-
-      fragment.lane = laneFor(fragment)
-      fragments.push(fragment)
-    }
-  } else {
-    for (const line of usable) {
-      for (const path of runClip([line])) {
-        const fragment = path64ToVertices(path)
-
-        if (fragment.length < 2) continue
-
-        fragment.lane = line.lane
-        fragments.push(fragment)
-      }
-    }
-  }
-
-  return fragments
 }
 
 // true if the point lies inside the region (inside the outer ring and outside

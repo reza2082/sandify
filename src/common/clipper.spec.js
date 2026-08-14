@@ -1,6 +1,5 @@
 import Victor from "victor"
 import {
-  clipLinesToRegion,
   makeRegion,
   offsetRegion,
   path64ToVertices,
@@ -9,7 +8,6 @@ import {
   ringsToRegions,
   verticesToPath64,
 } from "./clipper"
-import { pointInPolygon } from "./geometry"
 
 const ring = (points) => points.map(([x, y]) => new Victor(x, y))
 
@@ -76,83 +74,6 @@ describe("regionContains", () => {
 
   it("is false outside the shape", () => {
     expect(regionContains(donut, 100, 100)).toBe(false)
-  })
-})
-
-describe("clipLinesToRegion", () => {
-  it("clips a line to the inside of a square", () => {
-    const region = makeRegion(square(50))
-    const line = ring([
-      [-25, 25],
-      [75, 25],
-    ])
-    const fragments = clipLinesToRegion([line], region)
-
-    expect(fragments.length).toBe(1)
-
-    const [start, end] = [
-      fragments[0][0],
-      fragments[0][fragments[0].length - 1],
-    ]
-
-    expect(Math.abs(end.x - start.x)).toBeCloseTo(50, 1)
-  })
-
-  it("leaves a hole empty", () => {
-    const region = ringsToRegions([square(50), hole(20, 15)])[0]
-    const line = ring([
-      [-25, 25],
-      [75, 25],
-    ])
-    const fragments = clipLinesToRegion([line], region)
-
-    expect(fragments.length).toBe(2)
-
-    // fragment ends sit exactly on the hole boundary, so the interior of each
-    // fragment is what must stay clear of the hole
-    fragments.forEach((fragment) => {
-      const start = fragment[0]
-      const end = fragment[fragment.length - 1]
-      const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
-
-      expect(pointInPolygon(midpoint.x, midpoint.y, region.holes[0])).toBe(
-        false,
-      )
-    })
-  })
-
-  it("carries lane tags through per-line clipping", () => {
-    const region = makeRegion(square(50))
-    const first = ring([
-      [-25, 10],
-      [75, 10],
-    ])
-    const second = ring([
-      [-25, 30],
-      [75, 30],
-    ])
-
-    first.lane = 3
-    second.lane = 7
-
-    const lanes = clipLinesToRegion([first, second], region).map((f) => f.lane)
-
-    expect(lanes.sort()).toEqual([3, 7])
-  })
-
-  it("assigns lanes from geometry when batching", () => {
-    const region = makeRegion(square(50))
-    const lines = [10, 20, 30].map((y) =>
-      ring([
-        [-25, y],
-        [75, y],
-      ]),
-    )
-    const fragments = clipLinesToRegion(lines, region, {
-      laneFor: (fragment) => Math.round(fragment[0].y / 10),
-    })
-
-    expect(fragments.map((f) => f.lane).sort()).toEqual([1, 2, 3])
   })
 })
 
