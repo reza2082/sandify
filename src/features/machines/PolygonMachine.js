@@ -188,68 +188,33 @@ export default class PolygonMachine extends Machine {
     return nearestPoint || cloneVertex(vertex)
   }
 
-  // Clip a line segment against the polygon boundary
+  // A concave mask can split one line into several interior intervals.
+  // Classify each interval separately so touching a corner doesn't count as entry.
   clipSegment(start, end) {
-    const startIn = this.inBounds(start)
-    const endIn = this.inBounds(end)
-    const intersections = this.findIntersections(start, end)
-
-    // Sort intersections by position along segment (needed for most cases)
-    if (intersections.length > 0) {
-      intersections.sort((a, b) => a.t - b.t)
+    const cuts = this.findIntersections(start, end).sort((a, b) => a.t - b.t)
+    const result = []
+    let from = start
+    for (const { point: to } of [...cuts, { point: end }]) {
+      if (distance(from, to) <= EDGE_EPSILON) continue
+      const midpoint = new Victor((from.x + to.x) / 2, (from.y + to.y) / 2)
+      if (this.inBounds(midpoint) || this.onPerimeter(from, to, EDGE_EPSILON)) {
+        this.appendClipped(result, [cloneVertex(from), cloneVertex(to)])
+      }
+      from = to
     }
-
-    // Both inside with no intersections - segment stays inside
-    if (startIn && endIn && intersections.length === 0) {
-      return [start, end]
-    }
-
-    // Both inside but has intersections - segment passes through a concave notch
-    if (startIn && endIn && intersections.length >= 2) {
-      const perimeterPath = this.tracePerimeter(
-        intersections[0].point,
-        intersections[1].point,
-        false,
-      )
-      return [
-        start,
-        intersections[0].point,
-        ...perimeterPath,
-        intersections[1].point,
-        end,
-      ]
-    }
-
-    // Both outside, no intersections - trace perimeter between nearest points
-    if (intersections.length === 0) {
-      return this.tracePerimeterBetweenNearest(start, end)
-    }
-
-    // Start inside, exit
-    if (startIn && !endIn) {
-      return [start, intersections[0].point]
-    }
-
-    // Start outside, enter
-    if (!startIn && endIn) {
-      return [intersections[intersections.length - 1].point, end]
-    }
-
-    // Both outside but crosses through (2+ intersections)
-    if (intersections.length >= 2) {
-      return [intersections[0].point, intersections[1].point]
-    }
-
-    // Fallback - single intersection or edge case
-    return this.tracePerimeterBetweenNearest(start, end)
+    return result
   }
 
-  // Helper: trace perimeter between nearest points to start/end
-  tracePerimeterBetweenNearest(start, end) {
-    const p1 = this.nearestPerimeterVertex(start)
-    const p2 = this.nearestPerimeterVertex(end)
-
-    return this.tracePerimeter(p1, p2, true)
+  // Only bridge gaps between actual strokes, never project exterior travel.
+  appendClipped(result, stroke, inputRing = null) {
+    if (!stroke.length) return
+    const previous = result[result.length - 1]
+    if (previous && distance(previous, stroke[0]) > EDGE_EPSILON) {
+      result.push(
+        ...this.traceAndFilterPerimeter(previous, stroke[0], inputRing),
+      )
+    }
+    result.push(...stroke)
   }
 
   // Check if a segment lies on the polygon perimeter
@@ -440,11 +405,7 @@ export default class PolygonMachine extends Machine {
     }
 
     // For open paths (or if Clipper fails), use line-by-line approach
-    let cleanVertices = []
-    let previous = null
-    let prevInBounds = null
-    let lastExitPoint = null
-
+    const cleanVertices = []
     // Build input polygon ring for constraining perimeter traces (closed non-self-intersecting only)
     // pointInPolygon uses ray casting (even-odd) which gives wrong results for self-intersecting paths
     let inputRing = null
@@ -453,84 +414,20 @@ export default class PolygonMachine extends Machine {
       inputRing = inputVerts.map((v) => [v.x, v.y])
     }
 
-    for (let next = 0; next < this.vertices.length; next++) {
-      const vertex = this.vertices[next]
-      const currInBounds = this.inBounds(vertex)
-
-      if (previous) {
-        const clipped = this.clipSegment(previous, vertex)
-
-        if (clipped.length > 0) {
-          const firstClipped = clipped[0]
-          const lastClipped = clipped[clipped.length - 1]
-
-          // Determine if this segment actually crosses into/out of the mask
-          // vs just tracing along the perimeter outside
-          const actuallyEnters = !prevInBounds && currInBounds // outside -> inside
-          const actuallyExits = prevInBounds && !currInBounds // inside -> outside
-          const crossesThrough =
-            !prevInBounds && !currInBounds && clipped.length >= 2 // outside -> crosses mask -> outside
-          const bothInside = prevInBounds && currInBounds // inside -> inside
-
-          // When we re-enter the mask (or cross through it) and we have a previous
-          // exit point, trace the perimeter from exit to entry. This ensures the
-          // clipped path follows the mask boundary instead of taking shortcuts.
-          if (lastExitPoint && (actuallyEnters || crossesThrough)) {
-            const entryPoint = firstClipped
-            const perimeterPath = this.traceAndFilterPerimeter(
-              lastExitPoint,
-              entryPoint,
-              inputRing,
-            )
-
-            cleanVertices.push(...perimeterPath)
-          }
-
-          // Only add clipped points when segment actually interacts with mask interior
-          // Skip outside->outside perimeter traces (no intersections)
-          const shouldAddClipped =
-            actuallyEnters || actuallyExits || crossesThrough || bothInside
-          if (shouldAddClipped) {
-            for (const pt of clipped) {
-              cleanVertices.push(this.nearestVertex(pt))
-            }
-          }
-
-          // Track exit point only when we actually exit from inside
-          // (not when we're just tracing perimeter outside)
-          if (actuallyExits || crossesThrough) {
-            lastExitPoint = lastClipped
-          } else if (currInBounds) {
-            lastExitPoint = null
-          }
-          // If still outside and was outside, keep lastExitPoint unchanged (for perimeter tracing later)
-        }
-      } else {
-        if (currInBounds) {
-          // First vertex inside - add it
-          cleanVertices.push(cloneVertex(vertex))
-        }
-        // If first vertex is outside, don't add anything and don't set lastExitPoint.
-        // We only set lastExitPoint when we actually EXIT from inside the mask.
-        // The first segment's clipSegment will handle finding the entry point.
-      }
-
-      previous = vertex
-      prevInBounds = currInBounds
+    if (this.vertices.length === 1 && this.inBounds(this.vertices[0])) {
+      cleanVertices.push(cloneVertex(this.vertices[0]))
+    }
+    for (let i = 1; i < this.vertices.length; i++) {
+      const stroke = this.clipSegment(this.vertices[i - 1], this.vertices[i])
+      this.appendClipped(cleanVertices, stroke, inputRing)
     }
 
-    // Close the loop: if we started outside (first point on boundary) and
-    // ended with an exit point, trace perimeter back to start
-    if (cleanVertices.length > 0 && lastExitPoint) {
-      const firstPoint = cleanVertices[0]
-      const perimeterPath = this.traceAndFilterPerimeter(
-        lastExitPoint,
-        firstPoint,
+    if (isClosed && cleanVertices.length) {
+      this.appendClipped(
+        cleanVertices,
+        [cloneVertex(cleanVertices[0])],
         inputRing,
       )
-
-      cleanVertices.push(...perimeterPath)
-      cleanVertices.push(cloneVertex(firstPoint)) // Close back to start
     }
 
     this.vertices = cleanVertices

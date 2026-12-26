@@ -16,6 +16,60 @@ const createCircle = (radius = 30, segments = 32, center = { x: 0, y: 0 }) => {
 }
 
 describe("PolygonMachine", () => {
+  describe("open strokes", () => {
+    const points = (coords) => coords.map(([x, y]) => new Victor(x, y))
+    const mask = points([
+      [0, 0],
+      [10, 0],
+      [10, 10],
+      [0, 10],
+    ])
+    const clip = (coords) =>
+      new PolygonMachine({}, mask)
+        .polish(points(coords))
+        .map(({ x, y }) => [x, y])
+
+    it("starts at the first entry and stops at the last exit", () => {
+      expect(
+        clip([
+          [-5, 15],
+          [-5, 5],
+          [15, 5],
+          [15, -5],
+        ]),
+      ).toEqual([
+        [0, 5],
+        [10, 5],
+      ])
+    })
+
+    it("ignores exterior detours between nearby crossings", () => {
+      expect(
+        clip([
+          [5, 4],
+          [15, 4],
+          [15, 20],
+          [15, 6],
+          [5, 6],
+        ]),
+      ).toEqual([
+        [5, 4],
+        [10, 4],
+        [10, 6],
+        [5, 6],
+      ])
+    })
+
+    it("ignores a tangent at a corner", () => {
+      expect(
+        clip([
+          [-5, 5],
+          [5, -5],
+        ]),
+      ).toEqual([])
+    })
+  })
+
   describe("with star boundary", () => {
     let machine
     let starVertices
@@ -75,13 +129,12 @@ describe("PolygonMachine", () => {
         expect(result[result.length - 1]).toEqual(end)
       })
 
-      it("traces perimeter for segment fully outside", () => {
+      it("skips segments fully outside", () => {
         const start = new Victor(100, 50)
         const end = new Victor(100, -50)
         const result = machine.clipSegment(start, end)
 
-        // Should include perimeter vertices
-        expect(result.length).toBeGreaterThan(2)
+        expect(result).toEqual([])
       })
 
       it("handles segment through concave notch (both endpoints inside)", () => {
